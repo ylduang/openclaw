@@ -129,8 +129,8 @@ function createOpenAiServiceUnavailableError() {
 
 describe("executeAgentTurn: provider failures", () => {
   it.each([
-    { source: "admission", explicit: undefined, expected: ["medium", "high"] },
-    { source: "queue-reset", explicit: undefined, expected: ["medium", "high"] },
+    { source: "admission", explicit: undefined, expected: ["medium", "medium"] },
+    { source: "queue-reset", explicit: undefined, expected: ["medium", "medium"] },
     { source: "queue-reset", explicit: "low", expected: ["low", "low"] },
   ] as const)(
     "carries selected profiles and thinking intent through fallback ($source, $explicit)",
@@ -215,10 +215,10 @@ describe("executeAgentTurn: provider failures", () => {
   );
 
   it.each([
-    { explicit: undefined, expected: ["off", "off"] },
+    { explicit: undefined, expected: ["off", "medium"] },
     { explicit: "high", expected: ["off", "high"] },
   ] as const)(
-    "preserves queued thinking through a non-reasoning candidate ($explicit)",
+    "uses the fallback default unless thinking was pinned on the non-reasoning candidate ($explicit)",
     async ({ explicit, expected }) => {
       const provider = "openai";
       const primary = "non-reasoner";
@@ -529,7 +529,7 @@ describe("executeAgentTurn: provider failures", () => {
     expect(payload.text).toContain("dans 2 heures (");
     expect(payload.text).toContain("26 nov. 2026");
     expect(payload.text).toContain("11:00 UTC+9)");
-    expect(payload.text).toContain("fixture/first");
+    expect(payload.text).toContain("fixture (first)");
     const agentEvents = await import("../../infra/agent-events.js");
     expect(vi.mocked(agentEvents.emitAgentEvent)).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -570,7 +570,7 @@ describe("executeAgentTurn: provider failures", () => {
       await executeTestTurn({ sessionCtx: createDirectFailureSessionCtx() }),
     );
     expect(payload.text).toMatch(
-      /fixture\/primary is overloaded\. The provider says to retry in 2 minutes/,
+      /fixture \(primary\) is overloaded\. The provider says to retry in 2 minutes/,
     );
     expect(payload.text).not.toContain("in a moment");
   });
