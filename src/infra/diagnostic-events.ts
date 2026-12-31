@@ -75,6 +75,7 @@ import {
 } from "./diagnostic-trace-context.js";
 import {
   hasDiagnosticTracePropagationConsumer,
+  noteDashboardHarnessTrace,
   prepareDiagnosticTracePropagation,
   resetDiagnosticTracePropagationForTest,
   shouldPrepareDiagnosticTracePropagation,
@@ -802,6 +803,7 @@ export type DiagnosticEventPrivateData = Readonly<{
   toolContent?: DiagnosticToolCallContent;
   messageContent?: { userPrompt?: string; finalResponse?: string };
   harnessContent?: { userPrompt?: string; finalResponse?: string };
+  restartTraceparent?: string;
 }>;
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
@@ -1270,6 +1272,9 @@ function emitDiagnosticEventWithTrust(
     ) {
       enriched.workerSlot = undefined;
     }
+  }
+  if (trusted && enriched.type === "harness.run.started") {
+    noteDashboardHarnessTrace(enriched.runId, enriched.trace);
   }
   const { hostPluginId, internal = false, privateData } = options;
   let cronJob: DiagnosticCronJob | undefined;

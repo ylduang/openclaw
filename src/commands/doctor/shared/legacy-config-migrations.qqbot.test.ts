@@ -455,6 +455,38 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(migrate(config).changes).toEqual([]);
   });
 
+  it.each([
+    ["empty", " ", "file"],
+    ["set", "synthetic", "setting"],
+    ["an incomplete reference", { source: "env", provider: "", id: "QQ_SECRET" }, "setting"],
+  ])("with clientSecret %s, keeps the login from the %s", (_name, clientSecret, kept) => {
+    const file = (path: string) => ({ clientSecret, clientSecretFile: path });
+    const { config, qqbot } = migrateChannel({
+      ...file("/run/secrets/root"),
+      accounts: { work: file("/run/secrets/work") },
+    });
+    const work = getRecord(getRecord(qqbot?.accounts)?.work);
+    const provider = (name: string) => ({ source: "file", provider: name, id: "value" });
+    expect([qqbot?.clientSecret, work?.clientSecret]).toEqual(
+      kept === "setting"
+        ? [clientSecret, clientSecret]
+        : [provider("qqbot-client-secret"), provider("qqbot-work-client-secret")],
+    );
+    expect(JSON.stringify(config)).not.toContain("clientSecretFile");
+  });
+
+  it("keeps the channel on for accounts.work when the root's clientSecret and file are empty", () => {
+    const work = { appId: "3", clientSecret: "synthetic" };
+    const { qqbot } = migrateChannel({
+      enabled: true,
+      clientSecret: "",
+      clientSecretFile: "",
+      accounts: { work },
+    });
+    expect(qqbot).toMatchObject({ enabled: true, clientSecret: "", accounts: { work } });
+    expect(qqbot).not.toHaveProperty("clientSecretFile");
+  });
+
   it("keeps the owner's accounts.work list when only the root still has an old field", () => {
     installed.load = () => ({ "openclaw-qqbot": {} });
     const { changes, config, qqbot } = migrate({
@@ -1098,5 +1130,96 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     });
     expect(qqbot).toHaveProperty("accounts.unrestricted.groupPolicy", "open");
     expect(JSON.stringify(config)).not.toContain("commandLevel");
+  });
+
+  it.each([
+    ["allowFrom names people", { allowFrom: ["M9", "M1"] }, undefined, "open"],
+    ["commands.allowFrom names people", { allowFrom: ["*"] }, { qqbot: ["M9"] }, "open"],
+    ["commands.allowFrom allows everyone", { allowFrom: ["M9"] }, { qqbot: ["*"] }, "disabled"],
+    ["commands.allowFrom is empty", { allowFrom: ["M9"] }, { qqbot: [] }, "disabled"],
+    ["allowFrom allows everyone", { allowFrom: ["M9", "*"] }, undefined, "disabled"],
+    ["allowFrom is empty", { allowFrom: [] }, undefined, "disabled"],
+    ["allowFrom is missing", {}, undefined, "disabled"],
+    ["allowFrom has an access group", { allowFrom: ["accessGroup:ops"] }, undefined, "disabled"],
+  ])("with restricted group commands, when %s", (_name, entry, allowFrom, groupPolicy) => {
+    const { config } = migrate({
+      ...(allowFrom ? { commands: { allowFrom } } : {}),
+      channels: {
+        qqbot: {
+          ...entry,
+          groupPolicy: "open",
+          groups: { G1: { commandLevel: "strict" }, G2: { requireMention: false } },
+        },
+      },
+    });
+    expect(config).toHaveProperty("channels.qqbot.groupPolicy", groupPolicy);
+    expect(config).toHaveProperty("channels.qqbot.groups", {
+      G1: {},
+      G2: { requireMention: false },
+    });
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it.each([
+    ["commands.allowFrom has a spaced *", {}, { qqbot: ["M9", "qqbot: *"] }],
+    ["allowFrom has a spaced *", { allowFrom: ["M9", "qqbot: *"] }, undefined],
+    ["commands.allowFrom has only a bare prefix", {}, { qqbot: ["qqbot:"] }],
+    ["allowFrom has only a bare prefix", { allowFrom: ["qqbot:"] }, undefined],
+  ])("keeps restricted group commands locked when %s", (_name, entry, allowFrom) => {
+    const { config, qqbot } = migrate({
+      ...(allowFrom ? { commands: { allowFrom } } : {}),
+      channels: {
+        qqbot: { ...entry, groupPolicy: "open", groups: { G1: { commandLevel: "strict" } } },
+      },
+    });
+    expect(qqbot?.groupPolicy).toBe("disabled");
+    expect(migrate(config).qqbot?.groupPolicy).toBe("disabled");
+  });
+
+  it.each([
+    ["is also in allowFrom", ["M9"], undefined, undefined],
+    ["is not in allowFrom", ["M9", "M2"], undefined, "disabled"],
+    ["is an access group", ["accessGroup:ops"], undefined, "disabled"],
+    ["is not in commands.allowFrom", ["M9", "M2"], { qqbot: ["M9"] }, undefined],
+  ])("with restricted group commands, when someone in the group list %s", (...row) => {
+    const [, groupAllowFrom, allowFrom, groupPolicy] = row;
+    installed.load = () => ({ qqbot: {} });
+    const { config, qqbot } = migrate({
+      ...(allowFrom ? { commands: { allowFrom } } : {}),
+      channels: {
+        qqbot: {
+          allowFrom: ["M9", "M1"],
+          groupPolicy: "allowlist",
+          groupAllowFrom,
+          groups: { G1: { commandLevel: "strict" } },
+        },
+      },
+    });
+    expect(qqbot?.groupSenderAllowFrom).toEqual(groupAllowFrom);
+    expect(qqbot?.groupPolicy).toBe(groupPolicy);
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it("checks who can use commands separately for a default account that inherits the groups", () => {
+    const groups = { "*": { commandLevel: "strict" } };
+    const inherit = (rootAllowFrom: string[], account: object, root = {}) =>
+      migrateChannel({
+        ...root,
+        allowFrom: rootAllowFrom,
+        groupPolicy: "open",
+        groups,
+        defaultAccount: "work",
+        accounts: { default: { appId: "1", ...account }, work: { appId: "2" } },
+      }).qqbot;
+    const everyone = inherit(["M9"], { allowFrom: ["*"] });
+    expect(everyone).toHaveProperty("groupPolicy", "open");
+    expect(everyone).toHaveProperty("accounts.default.groupPolicy", "disabled");
+    const inherited = inherit(["M9"], { groupPolicy: "open" });
+    expect(inherited).toHaveProperty("accounts.default.groupPolicy", "open");
+    const named = inherit(["*"], { allowFrom: ["M9"], groupPolicy: "open" });
+    expect(named).toHaveProperty("groupPolicy", "disabled");
+    expect(named).toHaveProperty("accounts.default.groupPolicy", "open");
+    const listed = inherit(["M9"], { groupPolicy: "open" }, { groupSenderAllowFrom: ["M2"] });
+    expect(listed).toHaveProperty("accounts.default.groupPolicy", "disabled");
   });
 });
